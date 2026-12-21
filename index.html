@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>RC Bait Boat Tracker</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: #000;
+    }
+    #map {
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      z-index: 1;
+    }
+    #fullscreen-btn {
+      position: absolute;
+      top: 10px;
+      right: 10px;
+      padding: 10px 15px;
+      background-color: rgba(0, 0, 0, 0.5);
+      color: white;
+      border: none;
+      border-radius: 5px;
+      font-size: 14px;
+      cursor: pointer;
+      z-index: 1000;
+    }
+    #fullscreen-btn:hover {
+      background-color: rgba(0, 0, 0, 0.7);
+    }
+  </style>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="config.js"></script>
+  <script type="module">
+    import { initializeApp } from 'https://www.gstatic.com/firebasejs/9.6.1/firebase-app.js';
+    import { getDatabase, ref, onValue } from 'https://www.gstatic.com/firebasejs/9.6.1/firebase-database.js';
+
+    const env = window.ENV || {};
+
+    const firebaseConfig = {
+      apiKey: env.FIREBASE_API_KEY,
+      authDomain: env.FIREBASE_AUTH_DOMAIN,
+      databaseURL: env.FIREBASE_DATABASE_URL,
+      projectId: env.FIREBASE_PROJECT_ID,
+      storageBucket: env.FIREBASE_STORAGE_BUCKET,
+      messagingSenderId: env.FIREBASE_MESSAGING_SENDER_ID,
+      appId: env.FIREBASE_APP_ID
+    };
+
+    const app = initializeApp(firebaseConfig);
+    const database = getDatabase(app);
+
+    const initialPosition = [Number(env.INITIAL_LAT) || 0, Number(env.INITIAL_LNG) || 0];
+    const targetPosition = [Number(env.TARGET_LAT) || 0, Number(env.TARGET_LNG) || 0];
+    const geofenceRadius = Number(env.GEOFENCE_RADIUS_M) || 4;
+
+    let map, marker, targetZone;
+    const sound = new Audio('sonar-beep_C_minor.wav');
+    let hasPlayed = false;
+
+    function toggleFullscreen() {
+      if (!document.fullscreenElement) {
+        document.documentElement.requestFullscreen().catch(err => console.error(err));
+      } else {
+        document.exitFullscreen().catch(err => console.error(err));
+      }
+    }
+
+    function initMap() {
+      map = L.map('map').setView(initialPosition, 18);
+
+      L.tileLayer('https://mt1.google.com/vt/lyrs=s&x={x}&y={y}&z={z}', {
+        attribution: '© Google',
+        maxZoom: 21
+      }).addTo(map);
+
+      const arrowIcon = L.icon({
+        iconUrl: 'arrow-icon.png',
+        iconSize: [30, 30],
+        iconAnchor: [15, 15],
+        popupAnchor: [0, -15]
+      });
+
+      marker = L.marker(initialPosition, { icon: arrowIcon }).addTo(map);
+
+      targetZone = L.circle(targetPosition, {
+        color: '#41A87B',
+        fillColor: '#31805D',
+        fillOpacity: 0.3,
+        radius: geofenceRadius
+      }).addTo(map);
+
+      // Unlock browser audio autoplay on first tap
+      document.body.addEventListener('click', () => {
+        sound.play().catch(err => console.log('Sound playback failed:', err));
+      }, { once: true });
+
+      document.getElementById('fullscreen-btn').addEventListener('click', toggleFullscreen);
+
+      fetchCoordinates();
+    }
+
+    function isWithinRadius(center, point, radius) {
+      return map.distance(center, point) <= radius;
+    }
+
+    function playSoundMultipleTimes(audio, times, interval) {
+      let count = 0;
+      const playInterval = setInterval(() => {
+        if (count < times) {
+          audio.currentTime = 0;
+          audio.play().catch(err => console.error('Sound play error:', err));
+          count++;
+        } else {
+          clearInterval(playInterval);
+        }
+      }, interval);
+    }
+
+    function fetchCoordinates() {
+      const boatDataRef = ref(database, 'boat_data');
+      onValue(boatDataRef, (snapshot) => {
+        snapshot.forEach(child => {
+          const data = child.val();
+          if (data && data.latitude && data.longitude && data.heading !== undefined) {
+            const newPosition = [parseFloat(data.latitude), parseFloat(data.longitude)];
+            const heading = parseFloat(data.heading);
+
+            marker.setLatLng(newPosition);
+            if (typeof marker.setRotationAngle === 'function') {
+              marker.setRotationAngle(heading);
+            }
+
+            const insideZone = isWithinRadius(targetZone.getLatLng(), marker.getLatLng(), geofenceRadius);
+            if (insideZone && !hasPlayed) {
+              playSoundMultipleTimes(sound, 5, 1000);
+              hasPlayed = true;
+            } else if (!insideZone) {
+              hasPlayed = false;
+            }
+
+            map.setView(newPosition, 19);
+          } else {
+            console.error('Missing latitude, longitude, or heading in payload.');
+          }
+        });
+      }, (error) => {
+        console.error('Error fetching coordinates from Firebase:', error);
+      });
+    }
+
+    initMap();
+  </script>
+</head>
+<body>
+  <div id="map"></div>
+  <button id="fullscreen-btn">Fullscreen</button>
+</body>
+</html>
